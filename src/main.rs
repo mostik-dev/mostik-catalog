@@ -358,6 +358,6 @@ fn tag_commit(repo: &str, tag: &str) -> Result<String, String> {
     lines
         .first()
         .map(|(sha, _)| sha.to_string())
-        .filter(|sha| entry::hex_ok(sha, 40))
+        .filter(|sha| entry::commit_ok(sha))
         .ok_or_else(|| format!("{repo} has no tag {tag}"))
 }

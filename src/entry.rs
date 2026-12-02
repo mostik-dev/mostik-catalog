@@ -177,8 +177,8 @@ impl Release {
             .strip_prefix('v')
             .and_then(|v| semver::Version::parse(v).ok())
             .ok_or("the tag is v and a version: v1.2.3")?;
-        if !hex_ok(&self.commit, 40) {
-            return Err("commit is the 40 lowercase hex digits of a commit".into());
+        if !commit_ok(&self.commit) {
+            return Err("commit is a commit in lowercase hex: 40 digits, 64 in a SHA-256 repository".into());
         }
         if !hex_ok(&self.sha256, 64) {
             return Err("sha256 is 64 lowercase hex digits".into());
@@ -194,6 +194,11 @@ impl Release {
 
 pub fn hex_ok(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// A git commit: SHA-1, or SHA-256 in a repository of that format.
+pub fn commit_ok(s: &str) -> bool {
+    hex_ok(s, 40) || hex_ok(s, 64)
 }
 
 fn name_char(c: char) -> bool {
@@ -263,6 +268,15 @@ mostik = "0.9.0"
         assert_eq!(entry.releases.len(), 2);
         assert_eq!(entry.releases[1].version(), "1.1.0");
         assert_eq!(entry.releases[1].mostik.as_deref(), Some("0.9.0"));
+    }
+
+    #[test]
+    fn a_commit_is_sha1_or_sha256() {
+        let key = key();
+        let sha256 = text(&key).replace(&"a".repeat(40), &"a".repeat(64));
+        assert!(parse("org.example.hello.toml", &sha256).is_ok());
+        let short = text(&key).replace(&"a".repeat(40), &"a".repeat(39));
+        assert!(parse("org.example.hello.toml", &short).unwrap_err().contains("commit"));
     }
 
     #[test]

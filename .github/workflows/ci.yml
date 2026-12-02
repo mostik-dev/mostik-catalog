@@ -45,6 +45,7 @@ jobs:
             cargo run --locked --release -- check
           fi
 
+      # By the tag's commit, not its ref: a plugin may build its release on a branch and tag it after.
       - name: Attestations of the new modules
         if: github.event_name == 'pull_request'
         env:
@@ -53,8 +54,7 @@ jobs:
           [ -s work/attest.tsv ] || exit 0
           while IFS=$'\t' read -r module repo tag commit; do
             echo "::group::$repo $tag"
-            gh attestation verify "$module" --repo "$repo" \
-              --source-ref "refs/tags/$tag" --source-digest "$commit" --deny-self-hosted-runners
+            gh attestation verify "$module" --repo "$repo" --source-digest "$commit" --deny-self-hosted-runners
             echo "::endgroup::"
           done < work/attest.tsv
 
