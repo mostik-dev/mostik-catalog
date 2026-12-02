@@ -1,0 +1,13 @@
+/target
+# Modules and reports of the checks, the catalog built
+/work
+/site
+
+# The catalog's secret key never goes here: catalog.pub only
+*.key
+
+# IDE
+.idea/
+
+# git worktrees
+.worktrees/

@@ -1,0 +1,29 @@
+[package]
+name = "mostik-catalog"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Checks the plugins of Mostik's catalog and builds the signed catalog.json"
+
+[dependencies]
+# Same checks as Mostik runs on install.
+mostik-plugin-api = { git = "https://github.com/mostik-dev/Mostik", branch = "plugins" }
+mostik-plugin-host = { git = "https://github.com/mostik-dev/Mostik", branch = "plugins" }
+# Same version as mostik-plugin-host; reads the contract version.
+wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate"] }
+minisign = "0.10"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+base64 = "0.22"
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+toml = "1"
+
+[profile.release]
+opt-level = 1
+
+# Optimize crypto and the interpreter in tests too.
+[profile.dev.package."*"]
+opt-level = 2
