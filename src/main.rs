@@ -8,8 +8,9 @@ mod report;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use crate::entry::{Entry, Release, Revocation};
+use crate::entry::{Entry, Revocation};
 use crate::report::Checks;
+use mostik_plugin_api::limits;
 
 const USAGE: &str = "\
 mostik-catalog check [--base <git revision>]
@@ -17,7 +18,8 @@ mostik-catalog check [--base <git revision>]
     change brings since that revision to work/report.md and its new modules to work/attest.tsv.
 mostik-catalog build [--out <dir>]
     Checks as above and writes catalog.json and icons/ to <dir> (site/ by default), and the
-    copies to publish to work/mirror.tsv. Signs it when CATALOG_SIGNING_KEY is set.
+    copies to publish to work/mirror.tsv. Signs it when CATALOG_SIGNING_KEY is set (its password
+    in CATALOG_SIGNING_PASSWORD).
 mostik-catalog add <owner/repo> <tag> [--asset <file.wasm>] [--official]
     Takes a release of a plugin's repository into plugins/<id>.toml.";
 
@@ -109,17 +111,20 @@ fn load() -> Result<Loaded, Vec<String>> {
     let mut errors = Vec::new();
     let mut checked = Vec::new();
     for entry in entries {
-        let checks: Vec<Result<module::Checked, String>> = entry
+        // What the catalog withdraws is not fetched: its copy is taken down, its source may be gone.
+        let checks: Vec<_> = entry
             .releases
             .iter()
             .map(|release| {
-                eprintln!("checking {} {}", entry.id, release.tag);
-                module::fetch(work, &catalog_repo, &entry, release)
-                    .and_then(|(wasm, minisig)| module::check(&entry, release, &wasm, &minisig))
+                (!catalog::withdraws(&revoked, &entry, release)).then(|| {
+                    eprintln!("checking {} {}", entry.id, release.tag);
+                    module::fetch(work, &catalog_repo, &entry, release)
+                        .and_then(|(wasm, minisig)| module::check(&entry, release, &wasm, &minisig))
+                })
             })
             .collect();
         for (release, check) in entry.releases.iter().zip(&checks) {
-            if let Err(e) = check {
+            if let Some(Err(e)) = check {
                 errors.push(format!("{} {}: {e}", entry.id, release.tag));
             }
         }
@@ -129,23 +134,46 @@ fn load() -> Result<Loaded, Vec<String>> {
     Ok((checked, revoked, errors))
 }
 
-/// Same-named plugins would be indistinguishable to users.
+/// Plugins whose names read alike, as Mostik tells them (one of them would not install).
 fn name_clashes(checked: &[Checks]) -> Vec<String> {
-    let mut seen: Vec<(String, &str)> = Vec::new();
+    let mut seen: Vec<(&str, &str)> = Vec::new();
     let mut errors = Vec::new();
     for (entry, checks) in checked {
-        let Some(Ok(newest)) = checks.last() else {
+        let Some(newest) = checks.iter().rev().find_map(|c| c.as_ref()?.as_ref().ok()) else {
             continue;
         };
         for name in [&newest.ru.name, &newest.en.name] {
-            let folded = name.to_lowercase();
-            match seen.iter().find(|(n, id)| *n == folded && *id != entry.id) {
-                Some((_, other)) => errors.push(format!("{}: the name {name:?} is {other}'s", entry.id)),
-                None => seen.push((folded, &entry.id)),
+            match seen
+                .iter()
+                .find(|(n, id)| *id != entry.id && mostik_plugin_api::names_alike(n, name))
+            {
+                Some((_, other)) => errors.push(format!("{}: the name {name:?} reads as {other}'s", entry.id)),
+                None => seen.push((name, &entry.id)),
             }
         }
     }
     errors
+}
+
+/// The catalog of what passed its checks, as JSON within what Mostik reads.
+fn assemble(checked: Vec<Checks>, revoked: &[Revocation]) -> Result<(Vec<Entry>, catalog::Built, String), Vec<String>> {
+    let (entries, checks): (Vec<Entry>, Vec<Vec<Option<module::Checked>>>) = checked
+        .into_iter()
+        .map(|(entry, checks)| (entry, checks.into_iter().map(|c| c.and_then(Result::ok)).collect()))
+        .unzip();
+    let pairs: Vec<_> = entries.iter().cloned().zip(checks).collect();
+    let built =
+        catalog::assemble(&pairs, revoked, time::OffsetDateTime::now_utc(), &catalog_repo()).map_err(|e| vec![e])?;
+    let mut json = serde_json::to_string_pretty(&built.catalog).map_err(|e| vec![e.to_string()])?;
+    json.push('\n');
+    if json.len() > catalog::MAX_BYTES {
+        return Err(vec![format!(
+            "catalog.json is {} bytes, Mostik reads {} at most",
+            json.len(),
+            catalog::MAX_BYTES
+        )]);
+    }
+    Ok((entries, built, json))
 }
 
 fn check(args: &[String]) -> Result<(), Vec<String>> {
@@ -153,11 +181,11 @@ fn check(args: &[String]) -> Result<(), Vec<String>> {
     if !positional.is_empty() {
         return Err(vec![USAGE.into()]);
     }
-    let (checked, _, mut errors) = load()?;
+    let (checked, revoked, mut errors) = load()?;
     if let Some(base) = option(&found, "--base") {
-        let base_entries = report::base_entries(base).map_err(|e| vec![e])?;
+        let (base_entries, base_revoked) = report::base_entries(base).map_err(|e| vec![e])?;
         let head: Vec<Entry> = checked.iter().map(|(e, _)| e.clone()).collect();
-        let diff = report::diff(&head, &base_entries);
+        let diff = report::diff(&head, &base_entries, &revoked, &base_revoked);
         errors.extend(diff.errors.iter().cloned());
         let work = Path::new(WORK);
         let text = report::render(&checked, &diff, &errors);
@@ -169,7 +197,9 @@ fn check(args: &[String]) -> Result<(), Vec<String>> {
         print!("{text}");
     }
     if errors.is_empty() {
-        eprintln!("{} plugins checked", checked.len());
+        let n = checked.len();
+        assemble(checked, &revoked)?;
+        eprintln!("{n} plugins checked");
         Ok(())
     } else {
         Err(errors)
@@ -186,17 +216,9 @@ fn build(args: &[String]) -> Result<(), Vec<String>> {
     if !errors.is_empty() {
         return Err(errors);
     }
-    let entries: Vec<(Entry, Vec<module::Checked>)> = checked
-        .into_iter()
-        .map(|(entry, checks)| (entry, checks.into_iter().map(Result::unwrap).collect()))
-        .collect();
-    let catalog_repo = catalog_repo();
-    let now = time::OffsetDateTime::now_utc();
-    let (catalog, icons) = catalog::assemble(&entries, &revoked, now, &catalog_repo).map_err(|e| vec![e])?;
-    let mut json = serde_json::to_string_pretty(&catalog).map_err(|e| vec![e.to_string()])?;
-    json.push('\n');
+    let (entries, built, json) = assemble(checked, &revoked)?;
     write(&out.join("catalog.json"), json.as_bytes())?;
-    for (path, bytes) in &icons {
+    for (path, bytes) in &built.icons {
         write(&out.join(path), bytes)?;
     }
     let key = std::env::var("CATALOG_SIGNING_KEY").unwrap_or_default();
@@ -206,38 +228,36 @@ fn build(args: &[String]) -> Result<(), Vec<String>> {
         eprintln!("CATALOG_SIGNING_KEY is not set: catalog.json is not signed");
     } else {
         let public = std::fs::read_to_string(PUBLIC_KEY).map_err(|e| vec![format!("{PUBLIC_KEY}: {e}")])?;
-        let password = std::env::var("CATALOG_SIGNING_PASSWORD").ok().filter(|p| !p.is_empty());
-        let text = catalog::sign(json.as_bytes(), &key, password.as_deref(), &public, catalog.sequence)
-            .map_err(|e| vec![e])?;
+        let password = std::env::var("CATALOG_SIGNING_PASSWORD").unwrap_or_default();
+        let text =
+            catalog::sign(json.as_bytes(), &key, &password, &public, built.catalog.sequence).map_err(|e| vec![e])?;
         write(&signature, text.as_bytes())?;
     }
-    let mut mirror = String::new();
+    // The copies to publish, and those of what is withdrawn, to take down.
     let work = Path::new(WORK);
-    for (entry, _) in &entries {
-        for plugin in catalog.plugins.iter().filter(|p| p.id == entry.id) {
-            for release in entry
-                .releases
-                .iter()
-                .filter(|r| plugin.releases.iter().any(|p| p.tag == r.tag))
-            {
+    let rows = |pairs: &[(usize, usize)], files: bool| -> String {
+        pairs
+            .iter()
+            .map(|&(e, r)| {
+                let (entry, release) = (&entries[e], &entries[e].releases[r]);
+                let tag = module::mirror_tag(entry, release);
+                if !files {
+                    return format!("{tag}\n");
+                }
                 let dir = module::dir(work, entry, release);
                 let wasm = dir.join(&entry.asset);
                 let sig = dir.join(format!("{}.minisig", entry.asset));
-                mirror.push_str(&format!(
-                    "{}\t{}\t{}\n",
-                    module::mirror_tag(entry, release),
-                    wasm.display(),
-                    sig.display()
-                ));
-            }
-        }
-    }
-    write(&work.join("mirror.tsv"), mirror.as_bytes())?;
+                format!("{tag}\t{}\t{}\n", wasm.display(), sig.display())
+            })
+            .collect()
+    };
+    write(&work.join("mirror.tsv"), rows(&built.served, true).as_bytes())?;
+    write(&work.join("withdrawn.tsv"), rows(&built.withdrawn, false).as_bytes())?;
     eprintln!(
         "{}: {} plugins, sequence {}",
         out.join("catalog.json").display(),
-        catalog.plugins.len(),
-        catalog.sequence
+        built.catalog.plugins.len(),
+        built.catalog.sequence
     );
     Ok(())
 }
@@ -250,6 +270,9 @@ fn add(args: &[String]) -> Result<(), Vec<String>> {
     let existing = entry::load_dir(Path::new(PLUGINS))?;
     let known = existing.iter().find(|e| &e.repo == repo);
     let asset = match (option(&found, "--asset"), known) {
+        (Some(asset), Some(entry)) if asset != entry.asset => {
+            return Err(vec![format!("{} keeps its module {}", entry.id, entry.asset)]);
+        }
         (Some(asset), _) => asset.to_string(),
         (None, Some(entry)) => entry.asset.clone(),
         (None, None) => {
@@ -258,31 +281,20 @@ fn add(args: &[String]) -> Result<(), Vec<String>> {
             )]);
         }
     };
-    // Placeholder until the plugin ID is known.
-    let draft = Entry {
-        id: "new".into(),
-        repo: repo.clone(),
-        asset: asset.clone(),
-        publisher: String::new(),
-        official: false,
-        releases: Vec::new(),
-    };
-    let draft_release = Release {
-        tag: tag.clone(),
-        commit: String::new(),
-        sha256: String::new(),
-        added: String::new(),
-        mostik: None,
-    };
+    if !entry::repo_ok(repo) || entry::version_of(tag).is_none() || !entry::asset_ok(&asset) {
+        return Err(vec![format!(
+            "{repo} {tag} {asset}: owner/name of a GitHub repository, a tag v1.2.3, a file .wasm"
+        )]);
+    }
     let dir = Path::new(WORK).join("add").join(repo.replace('/', "__")).join(tag);
     std::fs::create_dir_all(&dir).map_err(|e| vec![format!("{}: {e}", dir.display())])?;
     let wasm_path = dir.join(&asset);
-    let sig_file = format!("{asset}.minisig");
-    let sig_path = dir.join(&sig_file);
-    module::download_to(&module::source_url(&draft, &draft_release, &asset), &wasm_path, true).map_err(|e| vec![e])?;
-    module::download_to(&module::source_url(&draft, &draft_release, &sig_file), &sig_path, false).map_err(|e| {
+    let sig_path = dir.join(format!("{asset}.minisig"));
+    let url = module::source_url(repo, tag, &asset);
+    module::download(&url, &wasm_path, limits::MAX_MODULE_BYTES as u64).map_err(|e| vec![format!("{url}: {e}")])?;
+    module::download(&format!("{url}.minisig"), &sig_path, module::MAX_MINISIG).map_err(|e| {
         vec![format!(
-            "{e}: the release has no {sig_file}; the catalog takes only modules signed by their publisher"
+            "{url}.minisig: {e}; the catalog takes only modules signed by their publisher"
         )]
     })?;
     let wasm = std::fs::read(&wasm_path).map_err(|e| vec![e.to_string()])?;
@@ -294,12 +306,13 @@ fn add(args: &[String]) -> Result<(), Vec<String>> {
     let publisher = manifest
         .publisher
         .clone()
-        .ok_or_else(|| vec!["the manifest names no publisher: the catalog takes only signed plugins".to_string()])?;
+        .filter(|key| mostik_plugin_host::publisher_id(key).is_some())
+        .ok_or_else(|| {
+            vec!["the manifest names no publisher's key: the catalog takes only signed plugins".to_string()]
+        })?;
     let commit = tag_commit(repo, tag).map_err(|e| vec![e])?;
-    let today = time::OffsetDateTime::now_utc().date();
-    let added = format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day());
     let block = format!(
-        "\n[[release]]\ntag = \"{tag}\"\ncommit = \"{commit}\"\nsha256 = \"{}\"\nadded = \"{added}\"\n",
+        "\n[[release]]\ntag = \"{tag}\"\ncommit = \"{commit}\"\nsha256 = \"{}\"\n",
         module::sha256_hex(&wasm)
     );
     let file_name = format!("{}.toml", manifest.id);

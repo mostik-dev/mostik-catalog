@@ -1,8 +1,9 @@
-# Checks and builds the catalog, mirrors modules to releases (<id>-<version>), signs catalog.json
-# and deploys it to Pages. Weekly too, to re-sign before expiry (catalog::VALID_DAYS).
+# Checks and builds the catalog, mirrors modules to releases, takes down the copies of what is
+# withdrawn, signs catalog.json and deploys it to Pages. Weekly too, to re-sign before expiry
+# (catalog::VALID_DAYS).
 #
-# The key lives in the "catalog" environment, main only. This job holds the key:
-# no cache, actions pinned by SHA.
+# The key lives in the "catalog" environment, main only. This job holds the key: no cache,
+# actions pinned by SHA, nothing built while the key is in the environment.
 name: Publish
 
 on:
@@ -12,7 +13,8 @@ on:
     - cron: "23 4 * * 1"
   workflow_dispatch:
 
-# Runs queue up, so the newest publishes last.
+# One at a time. Every run, a re-run of an old one too, publishes main as it is when it starts, so a
+# run that waits behind another (or takes its place in the queue) loses nothing.
 concurrency:
   group: publish
   cancel-in-progress: false
@@ -29,28 +31,41 @@ jobs:
     environment: catalog
     permissions:
       contents: write
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
     steps:
+      # main as it is now, not the commit that started the run: a re-run of an older run would sign
+      # an older catalog with a newer sequence, and what was withdrawn since would come back.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - id: commit
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-15
         with:
           toolchain: stable
+
+      - run: cargo build --locked
 
       - name: Build and sign the catalog
         env:
           CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
           CATALOG_SIGNING_PASSWORD: ${{ secrets.CATALOG_SIGNING_PASSWORD }}
         run: |
-          if [ -z "$CATALOG_SIGNING_KEY" ]; then
-            echo "::error::CATALOG_SIGNING_KEY is not set in the environment \"catalog\": Mostik takes no unsigned catalog"
+          if [ -z "$CATALOG_SIGNING_KEY" ] || [ -z "$CATALOG_SIGNING_PASSWORD" ]; then
+            echo "::error::CATALOG_SIGNING_KEY and CATALOG_SIGNING_PASSWORD are not set in the environment \"catalog\": Mostik takes no unsigned catalog"
             exit 1
           fi
-          cargo run --locked --release -- build --out site
+          ./target/debug/mostik-catalog build --out site
 
-      # Assets are never replaced: the catalog pins their hashes.
+      # A copy is never replaced (its tag has the module's hash); one of what is withdrawn is taken down.
       - name: Copies of the modules
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           while IFS=$'\t' read -r tag module signature; do
             if have=$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null); then
@@ -62,6 +77,11 @@ jobs:
                 --notes "Копия модуля из каталога Мостика: её скачивает Мостик. Не удалять и не заменять."
             fi
           done < work/mirror.tsv
+          while read -r tag; do
+            if gh release view "$tag" > /dev/null 2>&1; then
+              gh release delete "$tag" --yes --cleanup-tag
+            fi
+          done < work/withdrawn.tsv
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
@@ -77,5 +97,16 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # A re-run of this job alone would deploy the catalog of its run, older than main now.
+      - name: Still main as it is
+        env:
+          BUILT: ${{ needs.build.outputs.commit }}
+        run: |
+          head=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)
+          if [ "$head" != "$BUILT" ]; then
+            echo "::error::the catalog was built of $BUILT, main is at $head now: run the workflow anew"
+            exit 1
+          fi
+
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

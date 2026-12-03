@@ -1,5 +1,4 @@
-# Checks the tool and every module in the catalog; on PRs also reports changes and verifies
-# attestations of new modules. No secrets, so forks can run it.
+# Tests the tool. A PR's code runs here, so no secrets and no catalog check: see check.yml.
 name: CI
 
 on:
@@ -10,19 +9,17 @@ on:
 
 permissions:
   contents: read
-  attestations: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
+  test:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Needed to compare with the PR base.
-          fetch-depth: 0
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-15
         with:
@@ -34,30 +31,3 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-
-      - name: Check the catalog
-        env:
-          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
-        run: |
-          if [ -n "$BASE" ]; then
-            cargo run --locked --release -- check --base "$BASE"
-          else
-            cargo run --locked --release -- check
-          fi
-
-      # By the tag's commit, not its ref: a plugin may build its release on a branch and tag it after.
-      - name: Attestations of the new modules
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [ -s work/attest.tsv ] || exit 0
-          while IFS=$'\t' read -r module repo tag commit; do
-            echo "::group::$repo $tag"
-            gh attestation verify "$module" --repo "$repo" --source-digest "$commit" --deny-self-hosted-runners
-            echo "::endgroup::"
-          done < work/attest.tsv
-
-      - name: Summary
-        if: always() && hashFiles('work/report.md') != ''
-        run: cat work/report.md >> "$GITHUB_STEP_SUMMARY"

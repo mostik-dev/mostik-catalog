@@ -1,0 +1,71 @@
+# Checks every module of the catalog. On a PR, by the tool of main: the PR brings only its
+# plugins/ and revoked.toml, as data, so neither the report nor the attestations are its code's.
+# Nothing of the PR is built or run, and nothing is cached.
+name: Check
+
+on:
+  pull_request_target:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  attestations: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      # The base branch on a PR, the commit pushed otherwise.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-15
+        with:
+          toolchain: stable
+
+      - run: cargo build --locked
+
+      - name: The PR's plugins and revocations
+        if: github.event_name == 'pull_request_target'
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags origin "refs/pull/$PR/merge"
+          merged=$(git rev-parse FETCH_HEAD)
+          # GitHub makes the merge in the background: an old one is of an earlier push.
+          if [ "$(git rev-parse "$merged^2")" != "$HEAD_SHA" ]; then
+            echo "::error::the merge of the PR is not of its last commit yet (or it conflicts): run the check again"
+            exit 1
+          fi
+          git rm -rq --ignore-unmatch plugins revoked.toml
+          paths=$(git ls-tree --name-only "$merged" plugins revoked.toml)
+          [ -z "$paths" ] || git checkout "$merged" -- $paths
+          echo "BASE=$(git rev-parse "$merged^1")" >> "$GITHUB_ENV"
+
+      - name: Check the catalog
+        run: ./target/debug/mostik-catalog check ${BASE:+--base "$BASE"}
+
+      # By the tag's commit, not its ref: a plugin may build its release on a branch and tag it after.
+      - name: Attestations of the new modules
+        if: github.event_name == 'pull_request_target'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -s work/attest.tsv ] || exit 0
+          while IFS=$'\t' read -r module repo tag commit; do
+            echo "::group::$repo $tag"
+            gh attestation verify "$module" --repo "$repo" --source-digest "$commit" --deny-self-hosted-runners
+            echo "::endgroup::"
+          done < work/attest.tsv
+
+      - name: Summary
+        if: always() && hashFiles('work/report.md') != ''
+        run: cat work/report.md >> "$GITHUB_STEP_SUMMARY"
