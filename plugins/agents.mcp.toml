@@ -1,0 +1,10 @@
+id = "agents.mcp"
+repo = "mostik-dev/mostik-plugin-mcp"
+asset = "mostik_plugin_mcp.wasm"
+publisher = "RWSVidyLCm9SC098UY/6AoNNLpq9eexQ3FuWrmqq8CWDy808iD55EC2i"
+official = true
+
+[[release]]
+tag = "v1.0.1"
+commit = "b9e987d040fd845dfb716e878f560da3a2d17ce82d709ace6c4fe928b51043d7"
+sha256 = "3af7fd0e3560d26b4b4baab73c4aa9eaf5d4f66d44fe2233fb21ccd485a9c6a7"
