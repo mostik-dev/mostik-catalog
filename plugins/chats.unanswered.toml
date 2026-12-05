@@ -1,0 +1,10 @@
+id = "chats.unanswered"
+repo = "mostik-dev/mostik-plugin-unanswered"
+asset = "mostik_plugin_unanswered.wasm"
+publisher = "RWSVidyLCm9SC098UY/6AoNNLpq9eexQ3FuWrmqq8CWDy808iD55EC2i"
+official = true
+
+[[release]]
+tag = "v0.4.3"
+commit = "d2c0562acfad69328e61ba52dfa5c7b95feb9ada6fbbf75f74332792eda908b7"
+sha256 = "ed75403322821d5de5a5f288a388fd5fff3fc902453375f765cfb2fc0ac1f698"
