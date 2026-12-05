@@ -349,7 +349,7 @@ checksum = "871285dc19d8d0ebe0eef3d0e99a205f2a71363b122632cbbfa4a6c370a960ce"
 
 [[package]]
 name = "mostik-catalog"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "minisign",
@@ -367,7 +367,7 @@ dependencies = [
 [[package]]
 name = "mostik-plugin-api"
 version = "0.8.1"
-source = "git+https://github.com/mostik-dev/Mostik?branch=plugins#ed5f8e09975e7e09ac8c27b9a89f06446a4f611e"
+source = "git+https://github.com/mostik-dev/Mostik?branch=plugins#8735a2d7f272774da640a6c74db77b1f552f8d14"
 dependencies = [
  "serde",
  "serde_json",
@@ -377,7 +377,7 @@ dependencies = [
 [[package]]
 name = "mostik-plugin-host"
 version = "0.8.1"
-source = "git+https://github.com/mostik-dev/Mostik?branch=plugins#ed5f8e09975e7e09ac8c27b9a89f06446a4f611e"
+source = "git+https://github.com/mostik-dev/Mostik?branch=plugins#8735a2d7f272774da640a6c74db77b1f552f8d14"
 dependencies = [
  "base64",
  "idna",
