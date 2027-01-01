@@ -1,0 +1,11 @@
+id = "chats.bubbles"
+repo = "Gnat212/mostik-plugin-chat-bubbles"
+asset = "mostik_plugin_chat_bubbles.wasm"
+publisher = "RWSN9ZiQYY93AdrHue+4bBQTcWKL/5MPowkNgU6LPguNDsMvFeKo9cU8"
+official = false
+
+[[release]]
+tag = "v1.0.0"
+commit = "4b57d1eb22f87c59f4fee1b4344c9dbac03f06ca"
+sha256 = "289f134539acaec7ba2155a7e06ad027d0e96b961163dddf9b6b54fa75f3fed3"
+mostik = "0.13.0"
