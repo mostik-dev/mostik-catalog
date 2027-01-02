@@ -9,3 +9,9 @@ tag = "v1.0.0"
 commit = "4b57d1eb22f87c59f4fee1b4344c9dbac03f06ca"
 sha256 = "289f134539acaec7ba2155a7e06ad027d0e96b961163dddf9b6b54fa75f3fed3"
 mostik = "0.13.0"
+
+[[release]]
+tag = "v1.0.1"
+commit = "33c294be28d9d16ac07700be02c47a3c8e669852"
+sha256 = "27dbb20bc82d150a719cfff2598159ffbaa047cbe4ea0e240a3d929bbd3203cd"
+mostik = "0.13.0"
